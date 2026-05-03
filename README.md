@@ -67,6 +67,12 @@ IFDIAN_USER_ID=创作者 user_id
 ./start-ui.sh
 ```
 
+在 Finder 里也可以直接双击：
+
+```text
+启动下载器.command
+```
+
 这个脚本会自动：
 
 - 进入项目目录
