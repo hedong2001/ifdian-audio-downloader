@@ -88,21 +88,22 @@ class AppState:
 
 
 STATE: AppState
+SERVER: ThreadingHTTPServer
 
 
 def main() -> int:
     """启动本地 HTTP 服务。"""
 
     args = parse_args()
-    global STATE
+    global SERVER, STATE
     STATE = AppState(Path.cwd())
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
-    url = f"http://{args.host}:{server.server_port}"
+    SERVER = ThreadingHTTPServer((args.host, args.port), Handler)
+    url = f"http://{args.host}:{SERVER.server_port}"
     print(f"UI running at {url}")
     if args.open:
         webbrowser.open(url)
     try:
-        server.serve_forever()
+        SERVER.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped")
     return 0
@@ -157,12 +158,15 @@ class Handler(BaseHTTPRequestHandler):
 
         parsed = urllib.parse.urlparse(self.path)
         try:
-            if parsed.path != "/api/download":
+            if parsed.path == "/api/download":
+                data = self.read_json()
+                start_download(data)
+                self.send_json({"ok": True})
+            elif parsed.path == "/api/shutdown":
+                shutdown_server()
+                self.send_json({"ok": True})
+            else:
                 self.send_error(404)
-                return
-            data = self.read_json()
-            start_download(data)
-            self.send_json({"ok": True})
         except Exception as exc:
             self.send_json({"error": str(exc)}, status=500)
 
@@ -239,6 +243,24 @@ def start_download(data: dict[str, Any]) -> None:
 
     thread = threading.Thread(target=download_worker, args=(data,), daemon=True)
     thread.start()
+
+
+def shutdown_server() -> None:
+    """优雅关闭本地服务。
+
+    shutdown() 不能在当前请求线程里直接调用，否则会卡住；
+    所以开一个很短的后台线程，让响应先返回给浏览器，再关闭服务。
+    """
+
+    with STATE.lock:
+        if STATE.job.running:
+            raise RuntimeError("下载还在进行中，请完成后再退出")
+
+    def stop_later() -> None:
+        time.sleep(0.2)
+        SERVER.shutdown()
+
+    threading.Thread(target=stop_later, daemon=True).start()
 
 
 def download_worker(data: dict[str, Any]) -> None:
@@ -404,6 +426,7 @@ INDEX_HTML = r"""<!doctype html>
     button { cursor: pointer; font-weight: 600; }
     button.primary { background: var(--accent); color: white; border-color: var(--accent); }
     button.secondary { color: var(--accent); }
+    button.danger { color: var(--accent-2); }
     button:disabled { opacity: .5; cursor: not-allowed; }
     .album-list { height: calc(100vh - 190px); overflow: auto; }
     .album {
@@ -442,7 +465,10 @@ INDEX_HTML = r"""<!doctype html>
 <body>
   <header>
     <h1>ifdian audio downloader</h1>
-    <div class="status" id="status">loading</div>
+    <div class="row">
+      <div class="status" id="status">loading</div>
+      <button id="shutdown" class="danger">退出</button>
+    </div>
   </header>
   <main>
     <aside>
@@ -591,6 +617,7 @@ INDEX_HTML = r"""<!doctype html>
     async function pollJob() {
       const job = await api("/api/job");
       $("download").disabled = job.running;
+      $("shutdown").disabled = job.running;
       $("status").textContent = job.running ? `downloading ${job.total_handled}` : (job.error ? "error" : "ready");
       $("log").textContent = (job.logs || []).join("\n");
       $("log").scrollTop = $("log").scrollHeight;
@@ -618,10 +645,25 @@ INDEX_HTML = r"""<!doctype html>
       return escapeHtml(value);
     }
 
+    // 让本地 Python 服务自己退出。退出后页面留下一句提示。
+    async function shutdownApp() {
+      if (!confirm("退出下载器？")) return;
+      $("shutdown").disabled = true;
+      try {
+        await api("/api/shutdown", { method: "POST" });
+        document.body.innerHTML = `<div class="empty">下载器已退出，可以关闭这个页面。</div>`;
+      } catch (error) {
+        $("shutdown").disabled = false;
+        $("status").textContent = "error";
+        $("log").textContent = error.message;
+      }
+    }
+
     $("albumSearch").addEventListener("input", renderAlbums);
     $("refreshAlbums").addEventListener("click", loadState);
     $("preview").addEventListener("click", previewPosts);
     $("download").addEventListener("click", startDownload);
+    $("shutdown").addEventListener("click", shutdownApp);
     $("titleFilter").addEventListener("change", previewPosts);
     $("limit").addEventListener("change", previewPosts);
 
