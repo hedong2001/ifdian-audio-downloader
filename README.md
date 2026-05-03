@@ -17,12 +17,14 @@
 ```text
 ifdian_downloader/cli.py   命令行下载器，真正的下载逻辑在这里
 ifdian_downloader/ui.py    本地网页 UI，复用 cli.py 里的下载逻辑
-start-ui.sh                一键启动 UI 的脚本
+scripts/start-ui.sh        一键启动 UI 的脚本
+启动下载器.command          Finder 双击入口，内部调用 scripts/start-ui.sh
 pyproject.toml             项目依赖和命令入口
 .env.example               配置示例
 .env                       你的真实登录配置，不会提交到 git
 downloads/                 下载目录，不会提交到 git
 .venv/                     Python 虚拟环境，不会提交到 git
+.git/                      git 仓库数据，不用手动改
 ```
 
 ## 首次准备
@@ -64,7 +66,7 @@ IFDIAN_USER_ID=创作者 user_id
 最简单的方式：
 
 ```bash
-./start-ui.sh
+./scripts/start-ui.sh
 ```
 
 在 Finder 里也可以直接双击：
@@ -73,7 +75,7 @@ IFDIAN_USER_ID=创作者 user_id
 启动下载器.command
 ```
 
-这个脚本会自动：
+启动脚本会自动：
 
 - 进入项目目录
 - 如果没有 `.venv` 就创建
@@ -87,7 +89,7 @@ IFDIAN_USER_ID=创作者 user_id
 http://127.0.0.1:8765
 ```
 
-如果 UI 已经在运行，再执行 `./start-ui.sh` 会直接打开已有页面，不会重复启动。
+如果 UI 已经在运行，再执行启动脚本会直接打开已有页面，不会重复启动。
 
 ## UI 怎么用
 

@@ -2,4 +2,4 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-./start-ui.sh
+./scripts/start-ui.sh
