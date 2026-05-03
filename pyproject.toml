@@ -1,0 +1,15 @@
+[project]
+name = "ifdian-audio-downloader"
+version = "0.1.0"
+description = "Download unlocked audio posts from ifdian.net."
+requires-python = ">=3.10"
+dependencies = [
+    "mutagen>=1.47",
+]
+
+[project.scripts]
+ifdian-audio = "ifdian_downloader.cli:main"
+ifdian-audio-ui = "ifdian_downloader.ui:main"
+
+[tool.setuptools.packages.find]
+include = ["ifdian_downloader*"]
