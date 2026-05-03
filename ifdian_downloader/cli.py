@@ -18,11 +18,15 @@ POST_LIST_URL = "https://ifdian.net/api/post/get-list"
 ALBUM_LIST_URL = "https://ifdian.net/api/user/get-album-list"
 ALBUM_POST_URL = "https://ifdian.net/api/user/get-album-post"
 DEFAULT_PER_PAGE = 10
+
+# macOS/Windows 文件名里不能出现这些字符。下载前统一替换掉，避免保存失败。
 INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 @dataclass(frozen=True)
 class Album:
+    """爱发电专辑信息。"""
+
     album_id: str
     title: str
     post_count: int
@@ -31,6 +35,8 @@ class Album:
 
 @dataclass(frozen=True)
 class Post:
+    """下载时真正关心的帖子字段。"""
+
     post_id: str
     title: str
     publish_sn: int
@@ -43,6 +49,8 @@ class Post:
 
 
 def main() -> int:
+    """命令行入口：读取参数和 .env，然后按普通列表或专辑列表下载。"""
+
     load_dotenv(Path.cwd() / ".env")
     args = parse_args()
 
@@ -66,11 +74,14 @@ def main() -> int:
     selected_album: Album | None = None
 
     if args.list_albums:
+        # 只列专辑，不下载。UI 也复用了同一个接口。
         albums = session.get_albums(user_id=user_id, per_page=args.per_page)
         print_albums(albums)
         return 0
 
     if args.album:
+        # 按专辑下载时先用“专辑列表接口”找到专辑 ID，
+        # 再用“专辑帖子接口”分页取这个专辑里的音频。
         albums = session.get_albums(user_id=user_id, per_page=args.per_page)
         selected_album = find_album(albums, args.album)
         if not selected_album:
@@ -100,6 +111,7 @@ def main() -> int:
         return 0
 
     while True:
+        # 不指定专辑时，走普通帖子列表接口，按 publish_sn 往前翻页。
         payload = session.get_posts(
             user_id=user_id,
             publish_sn=next_publish_sn,
@@ -138,6 +150,8 @@ def main() -> int:
 
 
 def parse_args() -> argparse.Namespace:
+    """定义命令行参数。"""
+
     parser = argparse.ArgumentParser(description="Download unlocked audio posts from ifdian.net.")
     parser.add_argument("--token", help="Auth token. Defaults to IFDIAN_AUTH_TOKEN.")
     parser.add_argument("--user-id", help="Creator user id. Defaults to IFDIAN_USER_ID.")
@@ -170,10 +184,14 @@ def parse_args() -> argparse.Namespace:
 
 
 class IfdianClient:
+    """爱发电 API 的小封装：负责加登录 cookie、发请求、检查返回码。"""
+
     def __init__(self, token: str):
         self.token = token
 
     def get_albums(self, *, user_id: str, per_page: int) -> list[Album]:
+        """获取创作者的全部专辑列表。"""
+
         albums: list[Album] = []
         page = 1
         while True:
@@ -195,6 +213,12 @@ class IfdianClient:
         return albums
 
     def iter_album_posts(self, album_id: str):
+        """逐页产出某个专辑里的帖子。
+
+        这个接口的分页方式比较特别：
+        第一页 lastRank 传空字符串，后续把上一页最后一条的 rank 传回去。
+        """
+
         last_rank = ""
         while True:
             payload = self.get_json(
@@ -226,6 +250,8 @@ class IfdianClient:
         album_id: str,
         title: str,
     ) -> dict[str, Any]:
+        """获取普通帖子列表，不按专辑过滤。"""
+
         query = {
             "user_id": user_id,
             "type": "old",
@@ -241,6 +267,8 @@ class IfdianClient:
         return self.get_json(POST_LIST_URL, query)
 
     def get_json(self, base_url: str, query: dict[str, str]) -> dict[str, Any]:
+        """发起 GET 请求并解析 JSON。"""
+
         url = f"{base_url}?{urllib.parse.urlencode(query)}"
         request = urllib.request.Request(
             url,
@@ -258,6 +286,8 @@ class IfdianClient:
 
 
 def parse_album(item: dict[str, Any]) -> Album:
+    """把接口返回的一条专辑 JSON 转成 Album。"""
+
     return Album(
         album_id=str(item.get("album_id") or ""),
         title=str(item.get("title") or "untitled"),
@@ -267,6 +297,8 @@ def parse_album(item: dict[str, Any]) -> Album:
 
 
 def parse_post(item: dict[str, Any]) -> Post:
+    """把接口返回的一条帖子 JSON 转成 Post。"""
+
     ext = item.get("ext") or {}
     albums = item.get("albums") or []
     return Post(
@@ -283,6 +315,8 @@ def parse_post(item: dict[str, Any]) -> Post:
 
 
 def find_cover_url(item: dict[str, Any]) -> str:
+    """从帖子和专辑字段里找一个可用封面图。"""
+
     for value in (item.get("audio_thumb"), item.get("cover")):
         if value:
             return str(value)
@@ -293,6 +327,8 @@ def find_cover_url(item: dict[str, Any]) -> str:
 
 
 def build_filename(post: Post, naming: str) -> str:
+    """根据命名方式生成最终 MP3 文件名。"""
+
     title = sanitize_filename(post.title)
     if naming == "title":
         return f"{title}.mp3"
@@ -304,16 +340,22 @@ def build_filename(post: Post, naming: str) -> str:
 
 
 def sanitize_filename(value: str, max_length: int = 140) -> str:
+    """清理文件名，避免非法字符和过长标题。"""
+
     cleaned = INVALID_FILENAME_CHARS.sub("_", value)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
     return (cleaned or "untitled")[:max_length]
 
 
 def normalize_album_text(value: str) -> str:
+    """专辑名匹配时忽略空格和大小写。"""
+
     return re.sub(r"\s+", "", value).casefold()
 
 
 def find_album(albums: list[Album], album_filter: str) -> Album | None:
+    """支持用完整专辑名、部分专辑名或 album_id 找专辑。"""
+
     needle = normalize_album_text(album_filter)
     for album in albums:
         if needle == normalize_album_text(album.album_id) or needle == normalize_album_text(album.title):
@@ -325,6 +367,8 @@ def find_album(albums: list[Album], album_filter: str) -> Album | None:
 
 
 def print_albums(albums: list[Album]) -> None:
+    """命令行模式下打印专辑列表。"""
+
     if not albums:
         print("No albums found in scanned posts.")
         return
@@ -342,6 +386,12 @@ def handle_posts(
     cover_cache: dict[str, tuple[bytes, str] | None],
     total_handled: int,
 ) -> int:
+    """下载一批帖子。
+
+    这里同时处理跳过已有文件、写元数据、写封面、下载间隔等通用逻辑。
+    CLI 和 UI 的下载逻辑保持一致，避免两套代码行为不一样。
+    """
+
     for post in posts:
         if not post.audio_url:
             print(f"skip locked/no-audio: {post.title}")
@@ -375,10 +425,18 @@ def handle_posts(
 
 
 def metadata_target(output_dir: Path, audio_target: Path) -> Path:
+    """元数据文件统一放到隐藏的 .metadata 目录，避免 Finder 里一堆 JSON。"""
+
     return output_dir / ".metadata" / f"{audio_target.name}.json"
 
 
 def download_file(url: str, target: Path, token: str, timeout: int) -> None:
+    """下载音频文件。
+
+    先写到 .part 临时文件，完整下载后再替换成正式文件名，
+    这样中途失败不会留下一个看起来正常但其实不完整的 MP3。
+    """
+
     tmp_target = target.with_suffix(target.suffix + ".part")
     request = urllib.request.Request(
         url,
@@ -409,6 +467,11 @@ def embed_cover_art(
     timeout: int,
     cover_cache: dict[str, tuple[bytes, str] | None],
 ) -> None:
+    """下载封面并写入 MP3。
+
+    封面失败不应该影响音频本身，所以这里捕获异常后只打印警告。
+    """
+
     if not post.cover_url:
         return
     try:
@@ -427,6 +490,8 @@ def get_cover(
     timeout: int,
     cover_cache: dict[str, tuple[bytes, str] | None],
 ) -> tuple[bytes, str] | None:
+    """下载封面图，并用缓存避免同一张封面重复请求。"""
+
     if url in cover_cache:
         return cover_cache[url]
 
@@ -455,6 +520,8 @@ def get_cover(
 
 
 def write_mp3_cover(target: Path, post: Post, cover_data: bytes, mime_type: str) -> None:
+    """用 mutagen 写 MP3 的 ID3 标签，包括封面、标题、专辑和日期。"""
+
     try:
         from mutagen.id3 import APIC, TALB, TDRC, TIT2, ID3, ID3NoHeaderError
     except ModuleNotFoundError as exc:
@@ -479,6 +546,8 @@ def write_mp3_cover(target: Path, post: Post, cover_data: bytes, mime_type: str)
 
 
 def write_metadata(target: Path, post: Post) -> None:
+    """把帖子关键信息保存成 JSON，方便以后排查来源。"""
+
     data = {
         "post_id": post.post_id,
         "title": post.title,
@@ -494,6 +563,8 @@ def write_metadata(target: Path, post: Post) -> None:
 
 
 def load_dotenv(path: Path) -> None:
+    """读取项目根目录 .env，把里面的 KEY=VALUE 放到环境变量里。"""
+
     if not path.exists():
         return
     for line in path.read_text(encoding="utf-8").splitlines():

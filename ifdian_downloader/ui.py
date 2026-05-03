@@ -29,6 +29,8 @@ from .cli import (
 
 @dataclass
 class JobState:
+    """UI 页面轮询展示的下载任务状态。"""
+
     running: bool = False
     started_at: float = 0
     finished_at: float = 0
@@ -40,7 +42,13 @@ class JobState:
 
 
 class AppState:
+    """整个 UI 服务共享的状态。
+
+    这个小工具只在本机使用，所以用内存保存专辑缓存和当前任务就够了。
+    """
+
     def __init__(self, cwd: Path):
+        # UI 和 CLI 一样，都从项目根目录的 .env 读取登录信息。
         load_dotenv(cwd / ".env")
         self.cwd = cwd
         self.output_dir = cwd / "downloads"
@@ -52,6 +60,8 @@ class AppState:
         self.job = JobState()
 
     def require_client(self) -> IfdianClient:
+        """确保 .env 配好了 token/user_id，并返回 API 客户端。"""
+
         if not self.token:
             raise RuntimeError("Missing IFDIAN_AUTH_TOKEN in .env")
         if not self.user_id:
@@ -61,6 +71,8 @@ class AppState:
         return self.client
 
     def albums(self) -> list[dict[str, Any]]:
+        """获取专辑列表。第一次请求接口，后续直接用缓存。"""
+
         if self.albums_cache is None:
             client = self.require_client()
             albums = client.get_albums(user_id=self.user_id, per_page=DEFAULT_PER_PAGE)
@@ -68,6 +80,8 @@ class AppState:
         return self.albums_cache
 
     def append_log(self, message: str) -> None:
+        """追加下载日志，只保留最近 300 行，避免页面越跑越重。"""
+
         with self.lock:
             self.job.logs.append(message)
             self.job.logs = self.job.logs[-300:]
@@ -77,6 +91,8 @@ STATE: AppState
 
 
 def main() -> int:
+    """启动本地 HTTP 服务。"""
+
     args = parse_args()
     global STATE
     STATE = AppState(Path.cwd())
@@ -93,6 +109,8 @@ def main() -> int:
 
 
 def parse_args() -> argparse.Namespace:
+    """UI 服务本身的启动参数。"""
+
     parser = argparse.ArgumentParser(description="Run the local ifdian downloader UI.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -101,7 +119,15 @@ def parse_args() -> argparse.Namespace:
 
 
 class Handler(BaseHTTPRequestHandler):
+    """处理浏览器发来的 HTTP 请求。
+
+    这个项目没有引入 Flask/FastAPI，直接用 Python 标准库的 http.server，
+    好处是依赖少，坏处是路由要自己写几个 if。
+    """
+
     def do_GET(self) -> None:
+        """处理页面和查询接口。"""
+
         parsed = urllib.parse.urlparse(self.path)
         try:
             if parsed.path == "/":
@@ -127,6 +153,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, status=500)
 
     def do_POST(self) -> None:
+        """处理下载启动请求。"""
+
         parsed = urllib.parse.urlparse(self.path)
         try:
             if parsed.path != "/api/download":
@@ -139,15 +167,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, status=500)
 
     def log_message(self, format: str, *args: Any) -> None:
+        # 关闭 http.server 默认访问日志，避免终端被每秒轮询刷屏。
         return
 
     def read_json(self) -> dict[str, Any]:
+        """读取 POST 请求体里的 JSON。"""
+
         length = int(self.headers.get("content-length", "0") or "0")
         if length <= 0:
             return {}
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
     def send_html(self, value: str) -> None:
+        """返回 HTML 页面。"""
+
         body = value.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -156,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_json(self, value: dict[str, Any], status: int = 200) -> None:
+        """返回 JSON 数据。"""
+
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -165,6 +200,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def preview_posts(query: dict[str, list[str]]) -> list[dict[str, Any]]:
+    """预览某个专辑里会下载哪些音频。"""
+
     album_id = first(query, "album_id")
     title_filter = first(query, "title")
     limit = parse_int(first(query, "limit"), 0)
@@ -185,6 +222,12 @@ def preview_posts(query: dict[str, list[str]]) -> list[dict[str, Any]]:
 
 
 def start_download(data: dict[str, Any]) -> None:
+    """启动一个后台下载任务。
+
+    浏览器请求不能一直卡住等下载结束，所以这里开线程后台跑，
+    页面再通过 /api/job 每秒查询进度。
+    """
+
     with STATE.lock:
         if STATE.job.running:
             raise RuntimeError("A download is already running")
@@ -199,6 +242,8 @@ def start_download(data: dict[str, Any]) -> None:
 
 
 def download_worker(data: dict[str, Any]) -> None:
+    """后台下载线程的主体逻辑。"""
+
     album_id = str(data.get("album_id") or "")
     album_title = str(data.get("album_title") or album_id)
     title_filter = str(data.get("title") or "")
@@ -223,6 +268,7 @@ def download_worker(data: dict[str, Any]) -> None:
                     STATE.append_log(f"skip no audio: {post.title}")
                     continue
                 if limit and current_handled() >= limit:
+                    # 用户填了数量限制时，到数就正常结束。
                     finish_job()
                     return
 
@@ -252,11 +298,15 @@ def download_worker(data: dict[str, Any]) -> None:
 
 
 def current_handled() -> int:
+    """安全读取已处理数量。"""
+
     with STATE.lock:
         return STATE.job.total_handled
 
 
 def finish_job() -> None:
+    """把任务标记为完成。"""
+
     with STATE.lock:
         STATE.job.running = False
         STATE.job.finished_at = time.time()
@@ -266,6 +316,8 @@ def finish_job() -> None:
 
 
 def post_to_json(post: Any) -> dict[str, Any]:
+    """把 Post 转成浏览器需要展示的 JSON。"""
+
     return {
         "title": post.title,
         "filename": build_filename(post, "date-title"),
@@ -276,11 +328,15 @@ def post_to_json(post: Any) -> dict[str, Any]:
 
 
 def first(query: dict[str, list[str]], key: str) -> str:
+    """从 parse_qs 的结果里取第一个值。"""
+
     values = query.get(key) or [""]
     return values[0]
 
 
 def parse_int(value: str, default: int) -> int:
+    """把字符串转成整数；失败时给默认值。"""
+
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -294,6 +350,7 @@ INDEX_HTML = r"""<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ifdian audio downloader</title>
   <style>
+    /* 页面样式：尽量做成工具界面，左侧专辑，右侧预览和日志。 */
     :root {
       color-scheme: light dark;
       --bg: #f5f5f2;
@@ -426,9 +483,11 @@ INDEX_HTML = r"""<!doctype html>
     </section>
   </main>
   <script>
+    // 前端状态：专辑列表、当前选中的专辑、下载任务轮询计时器。
     const state = { albums: [], selected: null, jobTimer: null };
     const $ = (id) => document.getElementById(id);
 
+    // 包一层 fetch：统一解析 JSON 和错误信息。
     async function api(path, options) {
       const response = await fetch(path, options);
       const data = await response.json();
@@ -436,6 +495,7 @@ INDEX_HTML = r"""<!doctype html>
       return data;
     }
 
+    // 把页面上的选项整理成后端 /api/download 需要的 JSON。
     function selectedPayload() {
       const album = state.selected;
       return {
@@ -450,6 +510,7 @@ INDEX_HTML = r"""<!doctype html>
       };
     }
 
+    // 页面初始化：读取 .env 状态、输出目录和专辑列表。
     async function loadState() {
       $("status").textContent = "loading";
       const data = await api("/api/state");
@@ -459,6 +520,7 @@ INDEX_HTML = r"""<!doctype html>
       renderAlbums();
     }
 
+    // 渲染左侧专辑列表，支持按标题筛选。
     function renderAlbums() {
       const q = $("albumSearch").value.trim().toLowerCase();
       const albums = state.albums.filter((album) => album.title.toLowerCase().includes(q));
@@ -477,6 +539,7 @@ INDEX_HTML = r"""<!doctype html>
       });
     }
 
+    // 请求后端预览接口，展示当前专辑将下载的音频。
     async function previewPosts() {
       if (!state.selected) return;
       $("posts").innerHTML = `<div class="empty">loading</div>`;
@@ -489,6 +552,7 @@ INDEX_HTML = r"""<!doctype html>
       renderPosts(data.posts || []);
     }
 
+    // 把预览结果渲染成表格。
     function renderPosts(posts) {
       if (!posts.length) {
         $("posts").innerHTML = `<div class="empty">没有可下载音频</div>`;
@@ -510,6 +574,7 @@ INDEX_HTML = r"""<!doctype html>
         </table>`;
     }
 
+    // 点击下载后通知后端开后台线程，再开始轮询任务状态。
     async function startDownload() {
       if (!state.selected) return;
       $("download").disabled = true;
@@ -522,6 +587,7 @@ INDEX_HTML = r"""<!doctype html>
       state.jobTimer = setInterval(pollJob, 1000);
     }
 
+    // 每秒读取一次下载任务状态，并刷新日志区域。
     async function pollJob() {
       const job = await api("/api/job");
       $("download").disabled = job.running;
@@ -534,6 +600,7 @@ INDEX_HTML = r"""<!doctype html>
       }
     }
 
+    // 秒数转成 m:ss，便于快速扫时长。
     function formatDuration(seconds) {
       if (!seconds) return "";
       const m = Math.floor(seconds / 60);
@@ -541,10 +608,12 @@ INDEX_HTML = r"""<!doctype html>
       return `${m}:${s}`;
     }
 
+    // 简单转义，避免标题里的特殊字符破坏 HTML。
     function escapeHtml(value) {
       return String(value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
     }
 
+    // 当前属性里也只需要同一套 HTML 转义。
     function escapeAttr(value) {
       return escapeHtml(value);
     }
